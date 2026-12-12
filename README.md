@@ -2,11 +2,19 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-`vwsd` prepares **real directories backed by Git**.
+`vwsd` turns local directories and remote Git repositories into one inspectable multi-repository workspace backed by **real Git worktrees**. Use it when a task spans several repositories and you want consistent setup, status, sync, push preview, and editor workspace files.
 
 - Remote Git sources are cached as bare repos under `~/.vws/git_cache/` and checked out as real `git worktree` directories directly at `<mountpoint>/<mount_as>`.
 - Local path sources are used **in place**. If a local directory is not already a Git repo, `vwsd mount` runs `git init` there. If that fails, the source is skipped with a warning instead of failing the whole workspace.
 - There is no NFS/FUSE layer, no copy-on-write upperdir, no virtual merge filesystem, and no background daemon.
+
+## OpenClaw Skill
+
+```bash
+clawhub install @albert-lv/vws-helper
+```
+
+The [Virtual Workspace Manager skill](https://clawhub.ai/albert-lv/vws-helper) gives an agent the setup, inspection, synchronization, and safety workflow. Both `vwsd` and Git must also be installed.
 
 ## How it works
 
@@ -19,7 +27,11 @@ This means mixed workspaces are partly under the mountpoint (remote worktrees) a
 
 ## Installation
 
-### Build from source (recommended)
+### Prebuilt binaries
+
+Tagged releases provide platform-specific `vwsd` archives and SHA256 checksums on the [Releases page](https://github.com/nano-harness/virtual-workspace/releases). Download the archive for your OS and architecture, unpack it, and place `vwsd` on your `PATH`. Release assets are built by [`release.yml`](.github/workflows/release.yml) for tags matching `v*`.
+
+### Build from source
 
 ```bash
 git clone https://github.com/nano-harness/virtual-workspace.git

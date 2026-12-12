@@ -2,11 +2,19 @@
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-`vwsd` 现在只负责准备**真实的 Git 目录**。
+`vwsd` 将本地目录和远程 Git 仓库组织成一个可检查的多仓库工作区，底层使用**真实 Git worktree**。适合跨多个仓库的开发任务，可统一完成准备、状态检查、同步、推送预览和编辑器工作区配置。
 
 - 远程 Git 源会先缓存为 `~/.vws/git_cache/` 下的 bare repo，再直接在 `<mountpoint>/<mount_as>` 位置创建真实 `git worktree` 目录。
 - 本地路径源始终**原地使用**。如果目录还不是 Git 仓库，`vwsd mount` 会在该目录内执行 `git init`。如果失败，只会明确告警并跳过该源，不会让整个工作区失败。
 - 不再有 NFS/FUSE、upperdir、COW、虚拟合并文件系统、后台 daemon、watchdog、端口或锁模式。
+
+## OpenClaw Skill
+
+```bash
+clawhub install @albert-lv/vws-helper
+```
+
+[Virtual Workspace Manager Skill](https://clawhub.ai/albert-lv/vws-helper) 为 Agent 提供工作区准备、检查、同步和安全操作流程；仍需单独安装 `vwsd` 和 Git。
 
 ## 工作原理
 
@@ -20,7 +28,11 @@
 
 ## 安装
 
-### 源码编译（推荐）
+### 预编译二进制
+
+带标签的 Release 会在 [Releases 页面](https://github.com/nano-harness/virtual-workspace/releases)提供各平台的 `vwsd` 压缩包和 SHA256 校验文件。下载匹配操作系统与架构的压缩包，解压后将 `vwsd` 放入 `PATH`。标签匹配 `v*` 时，由 [`release.yml`](.github/workflows/release.yml) 构建发布文件。
+
+### 源码编译
 
 ```bash
 git clone https://github.com/nano-harness/virtual-workspace.git

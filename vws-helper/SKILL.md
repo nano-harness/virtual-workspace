@@ -13,11 +13,15 @@ metadata:
 
 # vws-helper
 
-Use `vwsd` to prepare real directories for workspaces containing local directories and remote Git repositories.
+Use `vwsd` to prepare real directories for workspaces containing local directories and remote Git repositories. A typical request is:
+
+> Create a workspace named `product` from my local app repository and the remote shared-library repository, then show each source's actual path and Git status.
 
 - Remote sources are cached as bare repositories and checked out as real Git worktrees under `<mountpoint>/<mount_as>`.
 - Local sources remain at their original paths and are used in place. A local non-Git directory is initialized with `git init` during `mount`; failure produces a warning and skips that source.
 - There is no NFS/FUSE filesystem, background daemon, or merged virtual directory. `mount` prepares directories and exits.
+
+Install a [prebuilt release](https://github.com/nano-harness/virtual-workspace/releases) or build from source below. The [source repository](https://github.com/nano-harness/virtual-workspace) contains configuration examples and safety details.
 
 ## Install from source
 
