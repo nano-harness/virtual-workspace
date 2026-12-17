@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Parsed components from a git URL.
@@ -110,15 +111,26 @@ pub fn cache_key(url: &str) -> Option<String> {
     })
 }
 
-/// Derive a cache key for bare repository storage.
-///
-/// Tries standard git URL parsing first, then falls back to sanitizing local
-/// file paths so that bare-clone caching works in tests and with `file://` URLs.
-pub fn bare_cache_key(url: &str) -> Option<String> {
+pub(crate) fn normalized_git_url(url: &str) -> Option<String> {
+    let normalized = url.trim().trim_end_matches('/');
+    if normalized.is_empty() {
+        return None;
+    }
+    if parse_git_url(normalized).is_some() {
+        return Some(
+            normalized
+                .strip_suffix(".git")
+                .unwrap_or(normalized)
+                .to_string(),
+        );
+    }
+    Some(normalized.to_string())
+}
+
+fn legacy_bare_cache_key(url: &str) -> Option<String> {
     if let Some(key) = cache_key(url) {
         return Some(key);
     }
-    // Fallback for local file paths (e.g. used in tests)
     let url = url.trim().trim_end_matches('/');
     if url.is_empty() {
         return None;
@@ -138,6 +150,33 @@ pub fn bare_cache_key(url: &str) -> Option<String> {
     }
 }
 
+/// Derive a collision-resistant cache key for bare repository storage.
+///
+/// The readable prefix is informational; identity comes from SHA-256 of the
+/// normalized complete URL, including every path component.
+pub fn bare_cache_key(url: &str) -> Option<String> {
+    let normalized = normalized_git_url(url)?;
+    let readable = cache_key(&normalized).unwrap_or_else(|| {
+        let sanitized: String = normalized
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | ':' => '_',
+                _ => c,
+            })
+            .collect();
+        format!("local_{}", sanitized.trim_matches('_'))
+    });
+    let readable: String = readable.trim_matches('_').chars().take(80).collect();
+    if readable.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}-{:x}",
+        readable,
+        Sha256::digest(normalized.as_bytes())
+    ))
+}
+
 /// Return the base directory for git bare repo caches.
 /// Typically `<root>/git_cache`.
 pub fn git_cache_dir(root: Option<&Path>) -> Option<PathBuf> {
@@ -153,10 +192,8 @@ pub fn git_cache_dir(root: Option<&Path>) -> Option<PathBuf> {
 /// When `root` is `None` the default `~/.vws` is used.
 pub fn default_bare_path(url: &str, root: Option<&Path>) -> Option<PathBuf> {
     let key = bare_cache_key(url)?;
-    let base = root
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".vws")))?;
-    Some(base.join("git_cache").join(format!("{}.git", key)))
+    let cache_dir = git_cache_dir(root)?;
+    Some(cache_dir.join(format!("{}.git", key)))
 }
 
 /// Return an isolated bare repository path scoped to a specific workspace.
@@ -170,6 +207,23 @@ pub fn default_bare_path_isolated(
     root: Option<&Path>,
 ) -> Option<PathBuf> {
     let key = bare_cache_key(url)?;
+    let cache_dir = git_cache_dir(root)?;
+    let ws_name = sanitize_cache_component(ws_name)?;
+    Some(cache_dir.join(format!("{}__{}.git", key, ws_name)))
+}
+
+pub(crate) fn legacy_default_bare_path(url: &str, root: Option<&Path>) -> Option<PathBuf> {
+    let key = legacy_bare_cache_key(url)?;
+    let cache_dir = git_cache_dir(root)?;
+    Some(cache_dir.join(format!("{}.git", key)))
+}
+
+pub(crate) fn legacy_default_bare_path_isolated(
+    url: &str,
+    ws_name: &str,
+    root: Option<&Path>,
+) -> Option<PathBuf> {
+    let key = legacy_bare_cache_key(url)?;
     let cache_dir = git_cache_dir(root)?;
     let ws_name = sanitize_cache_component(ws_name)?;
     Some(cache_dir.join(format!("{}__{}.git", key, ws_name)))
@@ -228,9 +282,12 @@ mod tests {
 
     #[test]
     fn bare_cache_key_remote_url() {
+        let key = bare_cache_key("https://github.com/user/repo.git").unwrap();
+        assert!(key.starts_with("github.com_user_repo-"));
+        assert_eq!(key.rsplit('-').next().unwrap().len(), 64);
         assert_eq!(
-            bare_cache_key("https://github.com/user/repo.git"),
-            Some("github.com_user_repo".to_string())
+            bare_cache_key(" https://github.com/user/repo/ ").unwrap(),
+            key
         );
     }
 
@@ -239,12 +296,33 @@ mod tests {
         let key = bare_cache_key("/tmp/test/origin.git").unwrap();
         assert!(key.starts_with("local_"));
         assert!(key.contains("tmp"));
-        assert!(key.contains("origin"));
+        assert!(key.contains("origin.git-"));
+    }
+
+    #[test]
+    fn bare_cache_key_distinguishes_local_path_collisions() {
+        assert_eq!(
+            legacy_bare_cache_key("/tmp/test/a.b"),
+            legacy_bare_cache_key("/tmp/test/a/b")
+        );
+        assert_ne!(
+            bare_cache_key("/tmp/test/a.b"),
+            bare_cache_key("/tmp/test/a/b")
+        );
+    }
+
+    #[test]
+    fn bare_cache_key_distinguishes_remote_path_collisions() {
+        let underscored = "https://example.com/org/a_b";
+        let nested = "https://example.com/org/a/b";
+        assert_eq!(cache_key(underscored), cache_key(nested));
+        assert_ne!(bare_cache_key(underscored), bare_cache_key(nested));
     }
 
     #[test]
     fn bare_cache_key_empty_returns_none() {
         assert!(bare_cache_key("").is_none());
+        assert!(bare_cache_key("///").is_none());
     }
 
     #[test]
@@ -292,7 +370,7 @@ mod tests {
         assert_eq!(path.parent(), Some(root.join("git_cache").as_path()));
         assert_eq!(
             path.file_name().and_then(|n| n.to_str()),
-            Some("github.com_user_repo__team_ws.git")
+            Some(format!("{}__team_ws.git", bare_cache_key(url).unwrap()).as_str())
         );
     }
 }

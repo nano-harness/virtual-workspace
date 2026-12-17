@@ -345,9 +345,13 @@ fn status_for_source(ws: &Workspace, src: &Source, fetch: bool) -> SourceStatusV
             error: Some("path exists but is not a git repository".to_string()),
         };
     }
-    if fetch && has_origin_remote(&path) {
-        let _ = git_ops::fetch_all(&path);
-    }
+    let fetch_error = if fetch && has_origin_remote(&path) {
+        git_ops::fetch_all(&path)
+            .err()
+            .map(|err| format!("git fetch failed: {}", err))
+    } else {
+        None
+    };
     let branch = branch_for_source(src, &path);
     let sync = branch
         .as_deref()
@@ -360,7 +364,9 @@ fn status_for_source(ws: &Workspace, src: &Source, fetch: bool) -> SourceStatusV
     } else {
         None
     };
-    let state = if let Some(sync) = &sync {
+    let state = if fetch_error.is_some() {
+        "fetch_error"
+    } else if let Some(sync) = &sync {
         if sync.is_fully_synced() {
             "ready"
         } else if sync.uncommitted_changes > 0 {
@@ -392,7 +398,7 @@ fn status_for_source(ws: &Workspace, src: &Source, fetch: bool) -> SourceStatusV
         unpushed_commits: sync.as_ref().map(|s| s.unpushed_commits),
         behind_commits: sync.as_ref().map(|s| s.behind_commits),
         state: state.to_string(),
-        error: None,
+        error: fetch_error,
     }
 }
 
@@ -429,7 +435,7 @@ pub fn collect_status(fetch_git: bool) -> StatusReport {
         .map(|((config_path, workspace), sources)| {
             let ready = sources
                 .iter()
-                .all(|source| source.exists && source.state != "not_git");
+                .all(|source| source.exists && source.state != "not_git" && source.error.is_none());
             WorkspaceStatusView {
                 name: workspace.name.clone(),
                 config_path: config_path.display().to_string(),

@@ -15,10 +15,30 @@ fn resolve_root(cache_root: Option<&Path>) -> PathBuf {
     })
 }
 
+fn select_bare_path(current: PathBuf, legacy: PathBuf, url: &str) -> PathBuf {
+    if current.exists() || !legacy.exists() {
+        return current;
+    }
+    let legacy_origin = git_ops::run_git(&["config", "remote.origin.url"], &legacy);
+    let matches = legacy_origin
+        .ok()
+        .as_deref()
+        .and_then(url_parser::normalized_git_url)
+        == url_parser::normalized_git_url(url);
+    if matches {
+        legacy
+    } else {
+        current
+    }
+}
+
 pub fn shared_bare_path(url: &str, cache_root: Option<&Path>) -> Result<PathBuf> {
     let root = resolve_root(cache_root);
-    url_parser::default_bare_path(url, Some(&root))
-        .context("cannot derive shared bare repository path from git URL")
+    let current = url_parser::default_bare_path(url, Some(&root))
+        .context("cannot derive shared bare repository path from git URL")?;
+    let legacy = url_parser::legacy_default_bare_path(url, Some(&root))
+        .context("cannot derive legacy shared bare repository path from git URL")?;
+    Ok(select_bare_path(current, legacy, url))
 }
 
 pub fn isolated_bare_path(
@@ -27,8 +47,11 @@ pub fn isolated_bare_path(
     cache_root: Option<&Path>,
 ) -> Result<PathBuf> {
     let root = resolve_root(cache_root);
-    url_parser::default_bare_path_isolated(url, workspace_name, Some(&root))
-        .context("cannot derive isolated bare repository path from git URL")
+    let current = url_parser::default_bare_path_isolated(url, workspace_name, Some(&root))
+        .context("cannot derive isolated bare repository path from git URL")?;
+    let legacy = url_parser::legacy_default_bare_path_isolated(url, workspace_name, Some(&root))
+        .context("cannot derive legacy isolated bare repository path from git URL")?;
+    Ok(select_bare_path(current, legacy, url))
 }
 
 fn is_git_worktree(path: &Path) -> bool {
@@ -251,6 +274,21 @@ pub fn prepare_remote_source(
     let _ = git_ops::worktree_prune(&bare);
 
     if is_git_worktree(target_path) {
+        let common_dir = git_ops::run_git(&["rev-parse", "--git-common-dir"], target_path)
+            .context("cannot determine the worktree's bare repository")?;
+        let common_dir = fs::canonicalize(target_path.join(common_dir))
+            .context("cannot resolve the worktree's bare repository")?;
+        let expected = fs::canonicalize(&bare)
+            .with_context(|| format!("cannot resolve bare repository {}", bare.display()))?;
+        if common_dir != expected {
+            bail!(
+                "worktree {} belongs to bare repository {}, not {}; refusing to use it for {}",
+                target_path.display(),
+                common_dir.display(),
+                expected.display(),
+                rg.url
+            );
+        }
         let current = git_ops::current_branch(target_path).unwrap_or_default();
         if current.is_empty() {
             git_ops::worktree_checkout_branch(target_path, &branch).with_context(|| {
@@ -420,5 +458,46 @@ mod tests {
 
         let err = prepare_remote_source(&mut src, "test-ws", &target, Some(&root)).unwrap_err();
         assert!(err.to_string().contains("is not empty"));
+    }
+
+    #[test]
+    fn legacy_cache_fallback_requires_matching_normalized_origin() {
+        let td = TempDir::new().unwrap();
+        let dotted = td.path().join("a.b");
+        let nested = td.path().join("a/b");
+        let bare = init_bare_with_commit(td.path());
+        fs::rename(&bare, &dotted).unwrap();
+        let dotted_url = dotted.to_string_lossy().to_string();
+        let nested_url = nested.to_string_lossy().to_string();
+        let root = td.path().join("vws");
+
+        let legacy_shared = url_parser::legacy_default_bare_path(&dotted_url, Some(&root)).unwrap();
+        assert_eq!(
+            legacy_shared,
+            url_parser::legacy_default_bare_path(&nested_url, Some(&root)).unwrap()
+        );
+        fs::create_dir_all(legacy_shared.parent().unwrap()).unwrap();
+        git_ops::clone_bare(&dotted_url, &legacy_shared).unwrap();
+        let legacy_isolated =
+            url_parser::legacy_default_bare_path_isolated(&dotted_url, "test-ws", Some(&root))
+                .unwrap();
+        git_ops::clone_bare(&dotted_url, &legacy_isolated).unwrap();
+
+        assert_eq!(
+            shared_bare_path(&format!("{}/", dotted_url), Some(&root)).unwrap(),
+            legacy_shared
+        );
+        assert_eq!(
+            isolated_bare_path(&dotted_url, "test-ws", Some(&root)).unwrap(),
+            legacy_isolated
+        );
+        assert_eq!(
+            shared_bare_path(&nested_url, Some(&root)).unwrap(),
+            url_parser::default_bare_path(&nested_url, Some(&root)).unwrap()
+        );
+        assert_eq!(
+            isolated_bare_path(&nested_url, "test-ws", Some(&root)).unwrap(),
+            url_parser::default_bare_path_isolated(&nested_url, "test-ws", Some(&root)).unwrap()
+        );
     }
 }

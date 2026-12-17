@@ -149,9 +149,7 @@ pub fn cleanup_worktrees(workspace: &Workspace) -> Result<usize> {
             }
         }
         let remote = src.remote_git.as_ref().expect("filtered remote source");
-        let bare =
-            crate::url_parser::default_bare_path_isolated(&remote.url, &workspace.name, None)
-                .ok_or_else(|| anyhow::anyhow!("cannot determine managed bare repository"))?;
+        let bare = crate::git_source::isolated_bare_path(&remote.url, &workspace.name, None)?;
         if !is_managed_worktree(&path, &bare) {
             bail!(
                 "refusing to remove {}, which is not a verified vwsd worktree of {}",
@@ -208,14 +206,13 @@ pub fn cleanup_bare_repo_if_unused(url: &str, exclude_workspace: &str) -> Result
     if is_bare_repo_used_by_others(url, exclude_workspace) {
         return Ok(());
     }
-    if let Some(shared) = crate::url_parser::default_bare_path(url, None) {
-        if shared.exists() {
-            fs::remove_dir_all(&shared)?;
-        }
-        let lock = shared.with_extension("lock");
-        if lock.exists() {
-            let _ = fs::remove_file(lock);
-        }
+    let shared = crate::git_source::shared_bare_path(url, None)?;
+    if shared.exists() {
+        fs::remove_dir_all(&shared)?;
+    }
+    let lock = shared.with_extension("lock");
+    if lock.exists() {
+        let _ = fs::remove_file(lock);
     }
     Ok(())
 }
